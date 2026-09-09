@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package telemetry.v1;
+
+option go_package = "github.com/winterbear03/iot-edge-gateway/gen/telemetry/v1;telemetryv1";
+
+// Telemetry is one device reading sent from the edge gateway.
+message Telemetry {
+  string device_id = 1;
+
+  // Proto3 optional distinguishes an absent sensor from a zero reading.
+  optional double temperature = 2;
+  optional double humidity = 3;
+
+  // Unix epoch milliseconds maps directly to time.UnixMilli in Go.
+  int64 timestamp_unix_ms = 4;
+  string gateway_id = 5;
+  uint64 sequence = 6;
+
+  // Additional configured Modbus points, keyed by point name.
+  map<string, double> measurements = 7;
+  map<string, string> attributes = 8;
+  Quality quality = 9;
+}
+
+enum Quality {
+  QUALITY_UNSPECIFIED = 0;
+  QUALITY_GOOD = 1;
+  QUALITY_UNCERTAIN = 2;
+  QUALITY_BAD = 3;
+}

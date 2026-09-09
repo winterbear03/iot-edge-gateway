@@ -1,14 +1,15 @@
-﻿package main
+package main
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
-	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/winterbear03/iot-edge-gateway/internal/api"
@@ -24,8 +25,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("加载配置失败: %v", err)
 	}
-	dm := daemon.NewManager(cfg)
-	dm.Start()
+	dm, err := daemon.NewManager(cfg)
+	if err != nil {
+		log.Fatalf("初始化网关失败: %v", err)
+	}
+
+	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+	dm.Start(ctx)
 
 	r := gin.Default()
 
@@ -52,19 +59,27 @@ func main() {
 	})
 
 	// 启动 HTTP 服务
+	server := &http.Server{Addr: fmt.Sprintf(":%d", cfg.Server.Port), Handler: r}
+	serverErrors := make(chan error, 1)
 	go func() {
-		addr := fmt.Sprintf(":%d", cfg.Server.Port)
-		log.Printf("网关启动成功，访问 http://localhost%s", addr)
-		if err := http.ListenAndServe(addr, r); err != nil {
-			log.Fatalf("HTTP 服务启动失败: %v", err)
-		}
+		log.Printf("网关 HTTP 服务已启动，监听端口 %d", cfg.Server.Port)
+		serverErrors <- server.ListenAndServe()
 	}()
 
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	select {
+	case <-ctx.Done():
+	case err := <-serverErrors:
+		if err != nil && err != http.ErrServerClosed {
+			log.Printf("HTTP 服务异常退出: %v", err)
+		}
+	}
 
 	log.Println("正在关闭网关...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("关闭 HTTP 服务失败: %v", err)
+	}
 	dm.Stop()
 	log.Println("网关已退出")
 }
