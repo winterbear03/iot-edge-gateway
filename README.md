@@ -58,7 +58,9 @@ iot-edge-gateway/
 | **Modbus TCP** | 通过 TCP/IP 网络连接设备，默认地址 `127.0.0.1:502` |
 | **Modbus RTU** | 通过串口（RS-232/RS-485）连接设备，支持配置波特率、数据位、停止位、校验位 |
 
-采集器每 5 秒轮询一次所有已配置的设备，读取保持寄存器的值。RTU 模式实现了完整的帧编解码（CRC16 校验、3.5 字符帧间隔）。
+采集器启动后立即轮询，之后每 5 秒触发一次，上一轮未结束时不会并行启动下一轮。RTU 模式实现了完整的帧编解码（CRC16 校验、3.5 字符帧间隔）。
+
+每轮按通信端点分组，由有限个 Worker 并发采集。相同 TCP `endpoint` 的设备按配置顺序读取，全部 RTU 设备共用一个串口并串行读取。不同组的结果按完成情况串行回调，不保证跨设备的全局顺序。慢设备仍可能延长整轮时间。
 
 ### 2. 数据总线 (bus，可选模块)
 
@@ -179,6 +181,7 @@ go run ./cmd/simulator -mode rtu -port COM1 -baud 9600
 | `mqtt` | `broker_url` | MQTT Broker URL | — |
 | `mqtt` | `topic_prefix` | 遥测主题前缀 | — |
 | `mqtt` | `encoding` | `protobuf` 或迁移期 `dual` | `protobuf` |
+| `collector` | `max_concurrency` | 每轮最大并发组数，缺省或 0 使用默认值，1 为串行，负数无效 | `10` |
 | `daemon` | `health_check_interval_sec` | 保留配置，当前未启用 | `10` |
 | `bus` | `redis_addr` | Redis 地址 | `127.0.0.1:7807` |
 | `serial` | `port` | 串口路径 | `COM3` |

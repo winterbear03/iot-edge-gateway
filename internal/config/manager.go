@@ -8,15 +8,22 @@ import (
 )
 
 type Config struct {
-	Gateway GatewayConfig  `yaml:"gateway"`
-	Daemon  DaemonConfig   `yaml:"daemon"`
-	Bus     BusConfig      `yaml:"bus"`
-	MQTT    MQTTConfig     `yaml:"mqtt"`
-	Serial  SerialConfig   `yaml:"serial"`
-	Devices []DeviceConfig `yaml:"devices"`
-	Storage StorageConfig  `yaml:"storage"`
-	Server  ServerConfig   `yaml:"server"`
+	Collector CollectorConfig `yaml:"collector"`
+	Gateway   GatewayConfig   `yaml:"gateway"`
+	Daemon    DaemonConfig    `yaml:"daemon"`
+	Bus       BusConfig       `yaml:"bus"`
+	MQTT      MQTTConfig      `yaml:"mqtt"`
+	Serial    SerialConfig    `yaml:"serial"`
+	Devices   []DeviceConfig  `yaml:"devices"`
+	Storage   StorageConfig   `yaml:"storage"`
+	Server    ServerConfig    `yaml:"server"`
 }
+
+type CollectorConfig struct {
+	MaxConcurrency int `yaml:"max_concurrency"`
+}
+
+const DefaultMaxConcurrency = 10
 
 type GatewayConfig struct {
 	ID string `yaml:"id"`
@@ -86,6 +93,12 @@ func Load() (*Config, error) {
 }
 
 func (cfg *Config) Validate() error {
+	if cfg.Collector.MaxConcurrency < 0 {
+		return fmt.Errorf("collector.max_concurrency 不能为负数")
+	}
+	if cfg.Collector.MaxConcurrency == 0 {
+		cfg.Collector.MaxConcurrency = DefaultMaxConcurrency
+	}
 	if cfg.Gateway.ID == "" {
 		return fmt.Errorf("gateway.id 不能为空")
 	}

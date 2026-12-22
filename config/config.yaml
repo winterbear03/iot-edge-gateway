@@ -1,5 +1,7 @@
 gateway:
   id: "gateway_01"
+collector:
+  max_concurrency: 10
 daemon:
   health_check_interval_sec: 10
 bus:

@@ -29,7 +29,7 @@ func NewManager(cfg *config.Config) (*Manager, error) {
 		}
 		manager.publisher = publisher
 	}
-	manager.collector = collector.NewModbusCollector(cfg.Devices, cfg.Serial, manager.handleReading)
+	manager.collector = collector.NewModbusCollector(cfg.Devices, cfg.Serial, cfg.Collector.MaxConcurrency, manager.handleReading)
 	return manager, nil
 }
 

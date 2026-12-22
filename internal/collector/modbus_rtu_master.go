@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"log"
@@ -52,7 +53,7 @@ func (m *ModbusCollector) ensureSerialPort() error {
 	return nil
 }
 
-func (m *ModbusCollector) pollRTUDevice(dev config.DeviceConfig) (Reading, error) {
+func (m *ModbusCollector) pollRTUDevice(ctx context.Context, dev config.DeviceConfig) (Reading, error) {
 	if err := m.ensureSerialPort(); err != nil {
 		if !m.serialErrLogged {
 			log.Printf("RTU 初始化失败: %v (后续相同错误将被抑制)", err)
@@ -75,6 +76,9 @@ func (m *ModbusCollector) pollRTUDevice(dev config.DeviceConfig) (Reading, error
 	values := make(map[string]float64, len(dev.Points))
 
 	for _, point := range dev.Points {
+		if err := ctx.Err(); err != nil {
+			return Reading{}, err
+		}
 		data := buildReadHoldingRegistersData(uint16(point.Register), 1)
 		req := encodeRTUFrame(byte(dev.Address), 3, data)
 

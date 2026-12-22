@@ -1,6 +1,19 @@
 package config
 
-import "testing"
+import (
+	"gopkg.in/yaml.v3"
+	"testing"
+)
+
+func TestRejectNegativeConcurrency(t *testing.T) {
+	cfg := validConfig()
+	if err := yaml.Unmarshal([]byte("collector:\n  max_concurrency: -1"), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Validate() == nil {
+		t.Fatal("negative max_concurrency accepted")
+	}
+}
 
 func validConfig() Config {
 	return Config{
@@ -26,6 +39,9 @@ func TestValidateAcceptsValidConfigAndDefaultsClientID(t *testing.T) {
 	cfg := validConfig()
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v", err)
+	}
+	if cfg.Collector.MaxConcurrency != 10 {
+		t.Fatalf("default concurrency: %d", cfg.Collector.MaxConcurrency)
 	}
 	if cfg.MQTT.ClientID != cfg.Gateway.ID {
 		t.Fatalf("client ID = %q, want %q", cfg.MQTT.ClientID, cfg.Gateway.ID)

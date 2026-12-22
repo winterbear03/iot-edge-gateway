@@ -54,7 +54,9 @@ func buildReadHoldingRegistersData(startAddr, quantity uint16) []byte {
 
 type ModbusCollector struct {
 	mu              sync.RWMutex
-	devices         []config.DeviceConfig
+	groups          [][]config.DeviceConfig
+	maxConcurrency  int
+	callbackMu      sync.Mutex
 	serialCfg       config.SerialConfig
 	serialPort      SerialReadWriter
 	serialMu        sync.Mutex
@@ -70,8 +72,37 @@ type Reading struct {
 	Timestamp    time.Time
 }
 
-func NewModbusCollector(devices []config.DeviceConfig, serialCfg config.SerialConfig, onReading func(Reading)) *ModbusCollector {
-	return &ModbusCollector{devices: devices, serialCfg: serialCfg, onReading: onReading}
+func NewModbusCollector(devices []config.DeviceConfig, serialCfg config.SerialConfig, maxConcurrency int, onReading func(Reading)) *ModbusCollector {
+	if maxConcurrency <= 0 {
+		maxConcurrency = config.DefaultMaxConcurrency
+	}
+	return &ModbusCollector{groups: groupDevices(devices), maxConcurrency: maxConcurrency, serialCfg: serialCfg, onReading: onReading}
+}
+
+// One worker owns each endpoint for the round. All RTU devices share one port.
+func groupDevices(devices []config.DeviceConfig) [][]config.DeviceConfig {
+	var groups [][]config.DeviceConfig
+	index := make(map[string]int)
+	for _, dev := range devices {
+		if dev.Protocol != "modbus" {
+			continue
+		}
+		key := "rtu"
+		if dev.Transport != "rtu" {
+			if dev.Endpoint == "" {
+				dev.Endpoint = "127.0.0.1:502"
+			}
+			key = "tcp:" + dev.Endpoint
+		}
+		i, ok := index[key]
+		if !ok {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], dev)
+	}
+	return groups
 }
 
 func (m *ModbusCollector) Start(parent context.Context) {
@@ -121,41 +152,68 @@ func (m *ModbusCollector) Stop() {
 }
 
 func (m *ModbusCollector) pollDevices(ctx context.Context) {
-	for _, dev := range m.devices {
+	jobs := make(chan []config.DeviceConfig)
+	var workers sync.WaitGroup
+	for range min(m.maxConcurrency, len(m.groups)) {
+		workers.Go(func() {
+			for group := range jobs {
+				m.pollGroup(ctx, group)
+			}
+		})
+	}
+dispatch:
+	for _, group := range m.groups {
+		select {
+		case <-ctx.Done():
+			break dispatch
+		case jobs <- group:
+		}
+	}
+	close(jobs)
+	workers.Wait()
+}
+
+func (m *ModbusCollector) pollGroup(ctx context.Context, group []config.DeviceConfig) {
+	for _, dev := range group {
 		if ctx.Err() != nil {
 			return
-		}
-		if dev.Protocol != "modbus" {
-			continue
 		}
 		var reading Reading
 		var err error
 		switch dev.Transport {
 		case "rtu":
-			reading, err = m.pollRTUDevice(dev)
+			reading, err = m.pollRTUDevice(ctx, dev)
 		default:
-			reading, err = m.pollTCPDevice(dev)
+			reading, err = m.pollTCPDevice(ctx, dev)
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		if err != nil {
 			log.Printf("采集设备 %s 失败: %v", dev.ID, err)
 			continue
 		}
 		if m.onReading != nil {
-			m.onReading(reading)
+			// Preserve the serial callback contract, including dual MQTT publishing.
+			m.callbackMu.Lock()
+			if ctx.Err() == nil {
+				m.onReading(reading)
+			}
+			m.callbackMu.Unlock()
 		}
 	}
 }
 
-func (m *ModbusCollector) pollTCPDevice(dev config.DeviceConfig) (Reading, error) {
+func (m *ModbusCollector) pollTCPDevice(ctx context.Context, dev config.DeviceConfig) (Reading, error) {
 	endpoint := dev.Endpoint
-	if endpoint == "" {
-		endpoint = "127.0.0.1:502"
-	}
-	conn, err := net.DialTimeout("tcp", endpoint, 2*time.Second)
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", endpoint)
 	if err != nil {
 		return Reading{}, fmt.Errorf("连接 %s: %w", endpoint, err)
 	}
 	defer conn.Close()
+	stopClose := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopClose()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 
 	if len(dev.Points) == 0 {
