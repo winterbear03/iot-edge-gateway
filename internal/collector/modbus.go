@@ -220,16 +220,14 @@ func (m *ModbusCollector) pollTCPDevice(ctx context.Context, dev config.DeviceCo
 		return Reading{}, fmt.Errorf("未配置数据点")
 	}
 	values := make(map[string]float64, len(dev.Points))
-	for transactionID, point := range dev.Points {
-		raw, err := readTCPRegister(conn, uint16(transactionID+1), byte(dev.Address), uint16(point.Register))
+	for i, batch := range registerBatches(dev.Points) {
+		data, err := readTCPRegisters(conn, uint16(i+1), byte(dev.Address), batch.start, batch.quantity)
 		if err != nil {
-			return Reading{}, fmt.Errorf("读取点位 %s: %w", point.Name, err)
+			return Reading{}, fmt.Errorf("读取寄存器 %d: %w", batch.start, err)
 		}
-		value, err := scalePoint(point, raw)
-		if err != nil {
+		if err := batch.decode(data, values); err != nil {
 			return Reading{}, err
 		}
-		values[point.Name] = value
 	}
 	return Reading{DeviceID: dev.ID, Measurements: values, Timestamp: time.Now()}, nil
 }
@@ -246,43 +244,43 @@ func buildReadHoldingRegistersRequest(transactionID uint16, unitID byte, startAd
 	return frame
 }
 
-func readTCPRegister(conn net.Conn, transactionID uint16, unitID byte, register uint16) (uint16, error) {
-	request := buildReadHoldingRegistersRequest(transactionID, unitID, register, 1)
+func readTCPRegisters(conn net.Conn, transactionID uint16, unitID byte, register, quantity uint16) ([]byte, error) {
+	request := buildReadHoldingRegistersRequest(transactionID, unitID, register, quantity)
 	if err := writeAll(conn, request); err != nil {
-		return 0, fmt.Errorf("write request: %w", err)
+		return nil, fmt.Errorf("write request: %w", err)
 	}
 
 	header := make([]byte, 7)
 	if _, err := io.ReadFull(conn, header); err != nil {
-		return 0, fmt.Errorf("read MBAP header: %w", err)
+		return nil, fmt.Errorf("read MBAP header: %w", err)
 	}
 	if binary.BigEndian.Uint16(header[0:2]) != transactionID {
-		return 0, fmt.Errorf("transaction ID mismatch")
+		return nil, fmt.Errorf("transaction ID mismatch")
 	}
 	if binary.BigEndian.Uint16(header[2:4]) != 0 {
-		return 0, fmt.Errorf("invalid protocol ID")
+		return nil, fmt.Errorf("invalid protocol ID")
 	}
 	if header[6] != unitID {
-		return 0, fmt.Errorf("unit ID mismatch: got %d", header[6])
+		return nil, fmt.Errorf("unit ID mismatch: got %d", header[6])
 	}
 	length := int(binary.BigEndian.Uint16(header[4:6]))
 	if length < 2 || length > 254 {
-		return 0, fmt.Errorf("invalid MBAP length %d", length)
+		return nil, fmt.Errorf("invalid MBAP length %d", length)
 	}
 	pdu := make([]byte, length-1)
 	if _, err := io.ReadFull(conn, pdu); err != nil {
-		return 0, fmt.Errorf("read PDU: %w", err)
+		return nil, fmt.Errorf("read PDU: %w", err)
 	}
 	if pdu[0]&0x80 != 0 {
 		if len(pdu) < 2 {
-			return 0, fmt.Errorf("truncated Modbus exception")
+			return nil, fmt.Errorf("truncated Modbus exception")
 		}
-		return 0, fmt.Errorf("Modbus exception 0x%02X", pdu[1])
+		return nil, fmt.Errorf("Modbus exception 0x%02X", pdu[1])
 	}
-	if pdu[0] != 3 || len(pdu) != 4 || pdu[1] != 2 {
-		return 0, fmt.Errorf("invalid read response")
+	if pdu[0] != 3 {
+		return nil, fmt.Errorf("invalid read response")
 	}
-	return binary.BigEndian.Uint16(pdu[2:4]), nil
+	return pdu[1:], nil
 }
 
 func writeAll(writer io.Writer, data []byte) error {

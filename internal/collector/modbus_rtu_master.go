@@ -2,7 +2,7 @@ package collector
 
 import (
 	"context"
-	"encoding/binary"
+
 	"fmt"
 	"log"
 	"time"
@@ -75,46 +75,43 @@ func (m *ModbusCollector) pollRTUDevice(ctx context.Context, dev config.DeviceCo
 	timeout := charTimeout(m.serialCfg.BaudRate)
 	values := make(map[string]float64, len(dev.Points))
 
-	for _, point := range dev.Points {
+	for _, batch := range registerBatches(dev.Points) {
 		if err := ctx.Err(); err != nil {
 			return Reading{}, err
 		}
-		data := buildReadHoldingRegistersData(uint16(point.Register), 1)
+		data := buildReadHoldingRegistersData(batch.start, batch.quantity)
 		req := encodeRTUFrame(byte(dev.Address), 3, data)
 
 		if err := writeRTUFrame(m.serialPort, req, timeout); err != nil {
 			m.closeSerialPortLocked()
-			return Reading{}, fmt.Errorf("写入点位 %s: %w", point.Name, err)
+			return Reading{}, fmt.Errorf("写入寄存器 %d: %w", batch.start, err)
 		}
 
 		resp, err := readRTUFrame(m.serialPort, timeout)
 		if err != nil {
 			m.closeSerialPortLocked()
-			return Reading{}, fmt.Errorf("读取点位 %s: %w", point.Name, err)
+			return Reading{}, fmt.Errorf("读取寄存器 %d: %w", batch.start, err)
 		}
 
 		unitID, funcCode, data, err := DecodeFrame(resp)
 		if err != nil {
-			return Reading{}, fmt.Errorf("解码点位 %s: %w", point.Name, err)
+			return Reading{}, fmt.Errorf("解码寄存器 %d: %w", batch.start, err)
 		}
 		if unitID != byte(dev.Address) {
-			return Reading{}, fmt.Errorf("点位 %s 响应地址不匹配: 期望 %d, 收到 %d", point.Name, dev.Address, unitID)
+			return Reading{}, fmt.Errorf("寄存器 %d 响应地址不匹配: 期望 %d, 收到 %d", batch.start, dev.Address, unitID)
 		}
 		if funcCode&0x80 != 0 {
 			if len(data) == 0 {
-				return Reading{}, fmt.Errorf("点位 %s 返回截断的异常响应", point.Name)
+				return Reading{}, fmt.Errorf("寄存器 %d 返回截断的异常响应", batch.start)
 			}
-			return Reading{}, fmt.Errorf("点位 %s 返回 Modbus 异常 0x%02X", point.Name, data[0])
+			return Reading{}, fmt.Errorf("寄存器 %d 返回 Modbus 异常 0x%02X", batch.start, data[0])
 		}
-		if funcCode != 3 || len(data) != 3 || data[0] != 2 {
-			return Reading{}, fmt.Errorf("点位 %s 响应格式无效", point.Name)
+		if funcCode != 3 {
+			return Reading{}, fmt.Errorf("寄存器 %d 响应格式无效", batch.start)
 		}
-		raw := binary.BigEndian.Uint16(data[1:3])
-		value, err := scalePoint(point, raw)
-		if err != nil {
+		if err := batch.decode(data, values); err != nil {
 			return Reading{}, err
 		}
-		values[point.Name] = value
 	}
 
 	return Reading{DeviceID: dev.ID, Measurements: values, Timestamp: time.Now()}, nil

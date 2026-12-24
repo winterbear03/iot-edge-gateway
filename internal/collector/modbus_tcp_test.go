@@ -27,12 +27,12 @@ func TestReadTCPRegisterHandlesFragmentedResponse(t *testing.T) {
 		serverErr <- err
 	}()
 
-	value, err := readTCPRegister(client, 7, 1, 10)
+	data, err := readTCPRegisters(client, 7, 1, 10, 1)
 	if err != nil {
-		t.Fatalf("readTCPRegister() error = %v", err)
+		t.Fatalf("readTCPRegisters() error = %v", err)
 	}
-	if value != 0x1234 {
-		t.Fatalf("readTCPRegister() = 0x%04X, want 0x1234", value)
+	if len(data) != 3 || data[0] != 2 || binary.BigEndian.Uint16(data[1:]) != 0x1234 {
+		t.Fatalf("unexpected register data: %x", data)
 	}
 	if err := <-serverErr; err != nil {
 		t.Fatalf("server error = %v", err)
