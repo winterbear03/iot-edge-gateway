@@ -16,6 +16,16 @@ const telemetryQoS byte = 1
 
 type MQTTPublisher struct {
 	client mqtt.Client
+	lazy   bool
+}
+
+// NewOutboxPublisher 由补传协程串行调用；首次连接和断线重连统一由队列重试。
+func NewOutboxPublisher(brokerURL, clientID string) *MQTTPublisher {
+	opts := mqtt.NewClientOptions().AddBroker(brokerURL).SetClientID(clientID).
+		SetAutoReconnect(false).
+		SetConnectTimeout(5 * time.Second).
+		SetWriteTimeout(10 * time.Second)
+	return &MQTTPublisher{client: mqtt.NewClient(opts), lazy: true}
 }
 
 func NewMQTTPublisher(brokerURL, clientID string) (*MQTTPublisher, error) {
@@ -103,6 +113,15 @@ func legacyTelemetryFromProto(message *telemetryv1.Telemetry) legacyTelemetry {
 }
 
 func (p *MQTTPublisher) publishBytes(topic, encoding string, payload []byte) error {
+	if p.lazy && !p.client.IsConnectionOpen() {
+		token := p.client.Connect()
+		if !token.WaitTimeout(5 * time.Second) {
+			return fmt.Errorf("MQTT 连接超时")
+		}
+		if err := token.Error(); err != nil {
+			return fmt.Errorf("MQTT 连接失败: %w", err)
+		}
+	}
 	token := p.client.Publish(topic, telemetryQoS, false, payload)
 	if !token.WaitTimeout(10 * time.Second) {
 		return fmt.Errorf("publish MQTT topic %q: timeout", topic)

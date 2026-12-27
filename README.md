@@ -64,11 +64,11 @@ iot-edge-gateway/
 
 TCP 和 RTU 都使用功能码 03，按地址合并连续的保持寄存器，每批最多 125 个，不跨越点表空洞。相同寄存器只读一次，各点独立缩放。任一批读取失败时，本轮不发布该设备的残缺数据。
 
-启用 MQTT 后，独立的发送协程按入队顺序上报。内存队列可缓存 128 条，满时采集回调等待空位。停机时取消等待入队的操作，停止采集后最多给队列 10 秒启动剩余发送，已开始的发送会等待返回。发送失败或排空超时会记录日志；没有持久化和失败补传，不能保证断电或断网不丢数据。
+独立发送协程按入队顺序上报。示例配置启用 SQLite 持久队列；旧配置省略 `mqtt.outbox_path` 或设为空字符串时，仍使用 128 条的内存队列，满时采集回调等待空位。内存模式停机时最多给队列 10 秒启动剩余发送，已开始的发送会等待返回；不支持离线启动和失败补传。
 
 ### 2. 数据总线 (bus，可选模块)
 
-提供基于 Redis Pub/Sub 的内部消息总线。目前主链路采用 Collector → Manager → MQTT 直接上报，Redis 模块尚未启用。
+提供基于 Redis Pub/Sub 的内部消息总线。目前主链路采用 Collector → Manager → 发送队列 → MQTT，Redis 模块尚未启用。
 
 ### 3. 时序存储 (storage，可选模块)
 
@@ -77,6 +77,13 @@ TCP 和 RTU 都使用功能码 03，按地址合并连续的保持寄存器，�
 ### 4. MQTT 上报 (reporter)
 
 采集结果由 Manager 转换成 protobuf，并通过 MQTT 上报云平台 Broker，保持 QoS 1 和 `retained=false`。迁移期可用 `encoding: dual` 同时发送 JSON 和 protobuf。
+
+#### SQLite 断网续传
+
+- 采集回调先同步写入 SQLite，再通知后台发送。Broker 不可用时仍可启动采集；数据库打不开则启动失败。首次启动和重启都会主动扫描积压数据，无需等新采集。
+- 按入库顺序发送，失败后以 1、2、4 秒递增至最多 30 秒重试。收到 Broker 的 PUBACK 后才删除记录，双发模式需两次确认。停机等待当前发送结束，剩余记录下次启动继续发送。
+- 重试保留原主题、编码、采集时间和序号。确认丢失、双发部分成功或确认后删除前掉电可能重复投递，云端应按网关 ID、设备 ID、采集时间和序号去重。PUBACK 不代表云端已入库。
+- 每个网关独占一个数据库，路径相对进程工作目录。Compose 用 `gateway-data` 卷保存 `/app/data`。切换 Broker 前应排空或隔离旧库。长期断网或首条记录持续失败会积压，当前未设容量上限；请监控磁盘，写入失败会记录日志且该条无法补传。
 
 ### 5. HTTP API + 前端
 
@@ -114,6 +121,7 @@ mqtt:
   client_id: "gateway_01"
   topic_prefix: "gateways/gateway_01/devices"
   encoding: "protobuf" # protobuf 或 dual
+  outbox_path: "data/mqtt.db"
 devices:
   - id: "temp_sensor_01"     # 设备唯一标识
     protocol: modbus          # 协议（目前仅支持 modbus）
@@ -183,6 +191,7 @@ go run ./cmd/simulator -mode rtu -port COM1 -baud 9600
 |--------|------|------|--------|
 | `gateway` | `id` | 网关唯一标识 | — |
 | `mqtt` | `broker_url` | MQTT Broker URL | — |
+| `mqtt` | `outbox_path` | SQLite 待发送数据库路径，留空使用内存队列 | 空 |
 | `mqtt` | `topic_prefix` | 遥测主题前缀 | — |
 | `mqtt` | `encoding` | `protobuf` 或迁移期 `dual` | `protobuf` |
 | `collector` | `max_concurrency` | 每轮最大并发组数，缺省或 0 使用默认值，1 为串行，负数无效 | `10` |

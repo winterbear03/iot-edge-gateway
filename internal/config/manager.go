@@ -29,6 +29,7 @@ type GatewayConfig struct {
 	ID string `yaml:"id"`
 }
 type MQTTConfig struct {
+	OutboxPath  string `yaml:"outbox_path"`
 	Enabled     bool   `yaml:"enabled"`
 	BrokerURL   string `yaml:"broker_url"`
 	ClientID    string `yaml:"client_id"`

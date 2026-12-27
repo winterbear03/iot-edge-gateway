@@ -32,7 +32,9 @@ func main() {
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
-	dm.Start(ctx)
+	if err := dm.Start(ctx); err != nil {
+		log.Fatalf("启动网关失败: %v", err)
+	}
 
 	r := gin.Default()
 

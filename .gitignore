@@ -1,4 +1,5 @@
 # Binaries
+/data/mqtt.db*
 *.exe
 *.exe~
 *.dll

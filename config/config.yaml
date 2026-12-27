@@ -12,6 +12,7 @@ mqtt:
   client_id: "gateway_01"
   topic_prefix: "gateways/gateway_01/devices"
   encoding: "protobuf"
+  outbox_path: "data/mqtt.db"
 serial:
   port: "COM3"
   baud_rate: 9600

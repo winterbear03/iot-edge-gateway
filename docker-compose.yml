@@ -38,6 +38,8 @@ services:
       - influxdb
     volumes:
       - ./config/config.yaml:/app/config/config.yaml
+      - gateway-data:/app/data
 
 volumes:
+  gateway-data:
   influxdb-data:
